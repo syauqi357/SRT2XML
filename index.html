@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>SRT to Premiere XML</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --line: #b9c7c6;
+        --box: #fff;
+        --accent: #f2c200;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --bg: #14242a;
+          --fg: #e8efee;
+          --line: #3d555c;
+          --box: #1d323a;
+        }
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.5 Arial,
+          sans-serif;
+      }
+      main {
+        max-width: 640px;
+        margin: auto;
+        padding: 24px 16px;
+        display: grid;
+        gap: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 28px;
+      }
+      canvas {
+        display: block;
+        max-width: 100%;
+        max-height: 420px;
+        margin: auto;
+        background: #1f1f1f;
+      }
+      select,
+      input[type="file"],
+      button {
+        font: inherit;
+        color: var(--fg);
+        background: var(--box);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 10px;
+        width: 100%;
+        box-sizing: border-box;
+      }
+      button {
+        background: var(--accent);
+        color: #17262b;
+        font-weight: bold;
+        border: 0;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>SRT2XML</h1>
+      <canvas id="view"></canvas>
+      <select id="preset" aria-label="Sequence preset"></select>
+      <input id="file" type="file" accept=".srt" aria-label="SRT file" />
+      <label
+        ><input id="editable" type="checkbox" /> Editable text in Premiere (no
+        stroke)</label
+      >
+      <button id="go" disabled>Download</button>
+      <p id="status" role="status">
+        Choose an SRT file. It stays on your computer.
+      </p>
+    </main>
+    <script>
+      const PRESETS = [
+        ["Landscape 1920x1080, 30 fps", 1920, 1080, 30],
+        ["Landscape 1920x1080, 29.97 fps", 1920, 1080, 30000 / 1001],
+        ["Landscape 1920x1080, 25 fps", 1920, 1080, 25],
+        ["Landscape 1920x1080, 23.976 fps", 1920, 1080, 24000 / 1001],
+        ["Vertical 1080x1920, 30 fps", 1080, 1920, 30],
+        ["Vertical 1080x1920, 29.97 fps", 1080, 1920, 30000 / 1001],
+      ];
+      const SIZE = 0.042,
+        STROKE = 0.08,
+        BOTTOM = 0.9;
+      const $ = (id) => document.getElementById(id);
+      let captions = [],
+        name = "captions";
+      PRESETS.forEach((p, i) => $("preset").add(new Option(p[0], i)));
+
+      function parse(text) {
+        const re =
+          /(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)/;
+        const sec = (h, m, s, ms) =>
+          +h * 3600 + +m * 60 + +s + +ms.padEnd(3, "0").slice(0, 3) / 1000;
+        return text
+          .replace(/\r/g, "")
+          .split(/\n\s*\n/)
+          .flatMap((block) => {
+            const lines = block.split("\n"),
+              i = lines.findIndex((l) => re.test(l));
+            if (i < 0) return [];
+            const g = lines[i].match(re).slice(1),
+              body = lines
+                .slice(i + 1)
+                .join("\n")
+                .replace(/<[^>]+>|\{\\[^}]*\}/g, "")
+                .trim();
+            return body
+              ? [{ t0: sec(...g.slice(0, 4)), t1: sec(...g.slice(4)), body }]
+              : [];
+          })
+          .sort((a, b) => a.t0 - b.t0);
+      }
+
+      function draw(canvas, body, w, h) {
+        canvas.width = w;
+        canvas.height = h;
+        const c = canvas.getContext("2d"),
+          size = Math.round(Math.min(w, h) * SIZE);
+        c.font = `${size}px Arial`;
+        c.textAlign = "center";
+        c.lineJoin = "round";
+        const lines = [];
+        for (const para of body.split("\n")) {
+          let line = "";
+          for (const word of para.split(/\s+/)) {
+            const trial = (line + " " + word).trim();
+            if (line && c.measureText(trial).width > w * 0.85) {
+              lines.push(line);
+              line = word;
+            } else line = trial;
+          }
+          lines.push(line);
+        }
+        c.lineWidth = Math.max(1, Math.round(size * STROKE)) * 2;
+        c.strokeStyle = "#000";
+        c.fillStyle = "#fff";
+        lines.forEach((l, i) => {
+          const y = h * BOTTOM - (lines.length - 1 - i) * size * 1.2;
+          c.strokeText(l, w / 2, y);
+          c.fillText(l, w / 2, y);
+        });
+      }
+
+      const esc = (s) =>
+        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const param = (id, label, v) =>
+        `<parameter><parameterid>${id}</parameterid><name>${label}</name><value>${v}</value></parameter>`;
+
+      function build(list, w, h, fps, editable) {
+        const tb = Math.round(fps),
+          rate = `<rate><timebase>${tb}</timebase><ntsc>${Math.abs(fps - tb) > 0.001 ? "TRUE" : "FALSE"}</ntsc></rate>`;
+        let prev = 0;
+        const images = [];
+        const clips = list.map((cap, i) => {
+          const start = Math.max(Math.round(cap.t0 * fps), prev);
+          let end = Math.round(cap.t1 * fps);
+          if (list[i + 1])
+            end = Math.min(end, Math.round(list[i + 1].t0 * fps));
+          end = prev = Math.max(end, start + 1);
+          const n = i + 1,
+            len = end - start,
+            png = `caption_${String(n).padStart(4, "0")}.png`;
+          const times = `<duration>${len}</duration>${rate}<in>0</in><out>${len}</out><start>${start}</start><end>${end}</end>`;
+          if (editable)
+            return `<generatoritem id="caption-${n}"><name>Caption ${n}</name>${times}<enabled>TRUE</enabled><alphatype>black</alphatype><effect><name>Text</name><effectid>Text</effectid><effectcategory>Text</effectcategory><effecttype>generator</effecttype><mediatype>video</mediatype>${param("str", "Text", esc(cap.body).replace(/\n/g, "&#13;"))}${param("fontname", "Font", "Arial")}${param("fontsize", "Size", 50)}${param("fontstyle", "Style", 1)}${param("fontalign", "Alignment", 2)}${param("origin", "Origin", "<horiz>0</horiz><vert>0.35</vert>")}</effect></generatoritem>`;
+          images.push({ png, body: cap.body });
+          return `<clipitem id="caption-${n}"><name>${png}</name>${times}<stillframe>TRUE</stillframe><alphatype>straight</alphatype><file id="file-${n}"><name>${png}</name><pathurl>file://localhost/captions/${png}</pathurl>${rate}<duration>${len}</duration><media><video><samplecharacteristics><width>${w}</width><height>${h}</height></samplecharacteristics></video></media></file></clipitem>`;
+        });
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4"><sequence id="captions"><name>${esc(name)} captions</name><duration>${prev}</duration>${rate}<media><video><format><samplecharacteristics>${rate}<width>${w}</width><height>${h}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format><track>\n${clips.join("\n")}\n</track></video></media></sequence></xmeml>`;
+        return { xml, images };
+      }
+
+      // minimal uncompressed ZIP, so no library is needed
+      function zip(files) {
+        const table = Array.from({ length: 256 }, (_, n) => {
+          for (let k = 0; k < 8; k++)
+            n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+          return n >>> 0;
+        });
+        const crc = (d) => {
+          let c = ~0;
+          for (const b of d) c = table[(c ^ b) & 255] ^ (c >>> 8);
+          return ~c >>> 0;
+        };
+        const rec = (size, fields) => {
+          const v = new DataView(new ArrayBuffer(size));
+          for (const [o, n, x] of fields)
+            n == 2 ? v.setUint16(o, x, true) : v.setUint32(o, x, true);
+          return new Uint8Array(v.buffer);
+        };
+        const out = [],
+          dir = [];
+        let off = 0,
+          dlen = 0;
+        for (const [path, data] of files) {
+          const p = new TextEncoder().encode(path),
+            c = crc(data),
+            n = data.length;
+          out.push(
+            rec(30, [
+              [0, 4, 0x04034b50],
+              [4, 2, 20],
+              [6, 2, 0x800],
+              [12, 2, 33],
+              [14, 4, c],
+              [18, 4, n],
+              [22, 4, n],
+              [26, 2, p.length],
+            ]),
+            p,
+            data,
+          );
+          dir.push(
+            rec(46, [
+              [0, 4, 0x02014b50],
+              [4, 2, 20],
+              [6, 2, 20],
+              [8, 2, 0x800],
+              [14, 2, 33],
+              [16, 4, c],
+              [20, 4, n],
+              [24, 4, n],
+              [28, 2, p.length],
+              [42, 4, off],
+            ]),
+            p,
+          );
+          off += 30 + p.length + n;
+          dlen += 46 + p.length;
+        }
+        const end = rec(22, [
+          [0, 4, 0x06054b50],
+          [8, 2, files.length],
+          [10, 2, files.length],
+          [12, 4, dlen],
+          [16, 4, off],
+        ]);
+        return new Blob([...out, ...dir, end], { type: "application/zip" });
+      }
+
+      function save(blob, filename) {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }
+      function preview() {
+        const p = PRESETS[$("preset").value];
+        draw(
+          $("view"),
+          captions[0]?.body || "Your caption looks like this",
+          p[1],
+          p[2],
+        );
+      }
+
+      $("preset").onchange = preview;
+      $("file").onchange = async () => {
+        const f = $("file").files[0];
+        if (!f) return;
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const enc =
+          bytes[0] == 255 && bytes[1] == 254
+            ? "utf-16le"
+            : bytes[0] == 254 && bytes[1] == 255
+              ? "utf-16be"
+              : "utf-8";
+        captions = parse(new TextDecoder(enc).decode(bytes));
+        name = f.name.replace(/\.srt$/i, "");
+        $("go").disabled = !captions.length;
+        $("status").textContent = captions.length
+          ? `${captions.length} captions ready.`
+          : "No captions found. Check that this is an SRT file.";
+        preview();
+      };
+      $("go").onclick = async () => {
+        $("go").disabled = true;
+        try {
+          const [, w, h, fps] = PRESETS[$("preset").value],
+            editable = $("editable").checked;
+          const { xml, images } = build(captions, w, h, fps, editable),
+            data = new TextEncoder().encode(xml);
+          if (editable)
+            save(new Blob([data], { type: "text/xml" }), name + ".xml");
+          else {
+            const files = [[name + ".xml", data]],
+              canvas = document.createElement("canvas");
+            for (const [i, img] of images.entries()) {
+              $("status").textContent = `Drawing ${i + 1} of ${images.length}`;
+              draw(canvas, img.body, w, h);
+              const blob = await new Promise((r) => canvas.toBlob(r));
+              files.push([
+                "captions/" + img.png,
+                new Uint8Array(await blob.arrayBuffer()),
+              ]);
+            }
+            save(zip(files), name + ".zip");
+          }
+          $("status").textContent = editable
+            ? "Downloaded. Import the XML into Premiere."
+            : "Downloaded. Unzip, import the XML, then point Premiere to the captions folder if it asks.";
+        } catch (e) {
+          $("status").textContent = "Could not build the file: " + e.message;
+        }
+        $("go").disabled = false;
+      };
+      preview();
+    </script>
+  </body>
+</html>

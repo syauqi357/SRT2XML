@@ -1,12 +1,9 @@
-"""Convert an SRT file to FCP7 XML (one text clip per caption) for Premiere Pro.
-
-Usage:  python srt_to_xml.py subs.srt
-        python srt_to_xml.py subs.srt --fps 29.97 --width 1080 --height 1920 --font Arial --size 60
-"""
-import argparse
+"""Double-click, pick a sequence preset, choose SRT files. The XML is saved next to each SRT."""
 import re
-import sys
+import tkinter as tk
 from pathlib import Path
+from tkinter import filedialog, messagebox
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")
@@ -98,25 +95,45 @@ def build(captions, a):
 """
 
 
+PRESETS = [  # label, width, height, fps  (add your own here)
+    ("Landscape 1920x1080, 30 fps", 1920, 1080, 30),
+    ("Landscape 1920x1080, 29.97 fps", 1920, 1080, 30000 / 1001),
+    ("Landscape 1920x1080, 25 fps", 1920, 1080, 25),
+    ("Landscape 1920x1080, 23.976 fps", 1920, 1080, 24000 / 1001),
+    ("Vertical 1080x1920, 30 fps", 1080, 1920, 30),
+    ("Vertical 1080x1920, 29.97 fps", 1080, 1920, 30000 / 1001),
+]
+
+
+def convert(width, height, fps):
+    files = filedialog.askopenfilenames(title="Choose SRT", filetypes=[("SRT subtitles", "*.srt")])
+    results = []
+    for name in files:
+        try:
+            a = SimpleNamespace(srt=name, width=width, height=height, fps=fps,
+                                font="Arial", size=50, y=0.35)
+            captions = read_srt(name)
+            if not captions:
+                raise ValueError("no captions found")
+            out = Path(name).with_suffix(".xml")
+            out.write_text(build(captions, a), encoding="utf-8")
+            results.append(f"{out.name}: {len(captions)} captions")
+        except Exception as error:
+            results.append(f"{Path(name).name}: FAILED ({error})")
+    if results:
+        messagebox.showinfo("SRT to XML", "\n".join(results))
+
+
 def main():
-    p = argparse.ArgumentParser(description="SRT to Premiere-compatible FCP7 XML")
-    p.add_argument("srt")
-    p.add_argument("-o", "--output")
-    p.add_argument("--fps", type=float, default=30, help="match your sequence: 23.976, 25, 29.97...")
-    p.add_argument("--width", type=int, default=1920)
-    p.add_argument("--height", type=int, default=1080)
-    p.add_argument("--font", default="Arial")
-    p.add_argument("--size", type=int, default=50)
-    p.add_argument("--y", type=float, default=0.35, help="vertical offset from center (positive = lower)")
-    a = p.parse_args()
-    if abs(a.fps - 23.976) < 0.01 or abs(a.fps - 29.97) < 0.01 or abs(a.fps - 59.94) < 0.01:
-        a.fps = round(a.fps) * 1000 / 1001
-    captions = read_srt(a.srt)
-    if not captions:
-        sys.exit("No captions found. Is this a valid SRT file?")
-    out = Path(a.output or Path(a.srt).with_suffix(".xml"))
-    out.write_text(build(captions, a), encoding="utf-8")
-    print(f"Wrote {len(captions)} captions to {out}")
+    root = tk.Tk()
+    root.title("SRT to XML")
+    root.resizable(False, False)
+    tk.Label(root, text="Pick your sequence:").pack(padx=30, pady=(12, 6))
+    for label, width, height, fps in PRESETS:
+        tk.Button(root, text=label, width=34,
+                  command=lambda w=width, h=height, f=fps: convert(w, h, f)).pack(padx=30, pady=3)
+    tk.Label(root, text="Arial Regular, white").pack(pady=(6, 12))
+    root.mainloop()
 
 
 if __name__ == "__main__":
