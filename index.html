@@ -95,232 +95,262 @@
         ["Vertical 1080x1920, 30 fps", 1080, 1920, 30],
         ["Vertical 1080x1920, 29.97 fps", 1080, 1920, 30000 / 1001],
       ];
-      const SIZE = 0.042,
-        STROKE = 0.08,
-        BOTTOM = 0.9;
-      const $ = (id) => document.getElementById(id);
+      const TEXT_SIZE = 0.042,
+        STROKE_WIDTH = 0.08,
+        TEXT_BOTTOM = 0.9;
+      const byId = (id) => document.getElementById(id);
       let captions = [],
-        name = "captions";
-      PRESETS.forEach((p, i) => $("preset").add(new Option(p[0], i)));
+        fileName = "captions";
+      PRESETS.forEach((preset, index) =>
+        byId("preset").add(new Option(preset[0], index)),
+      );
 
-      function parse(text) {
-        const re =
+      function parse(srtText) {
+        const timePattern =
           /(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)/;
-        const sec = (h, m, s, ms) =>
-          +h * 3600 + +m * 60 + +s + +ms.padEnd(3, "0").slice(0, 3) / 1000;
-        return text
+        const toSeconds = (hours, minutes, seconds, millis) =>
+          +hours * 3600 +
+          +minutes * 60 +
+          +seconds +
+          +millis.padEnd(3, "0").slice(0, 3) / 1000;
+        return srtText
           .replace(/\r/g, "")
           .split(/\n\s*\n/)
           .flatMap((block) => {
             const lines = block.split("\n"),
-              i = lines.findIndex((l) => re.test(l));
-            if (i < 0) return [];
-            const g = lines[i].match(re).slice(1),
-              body = lines
-                .slice(i + 1)
-                .join("\n")
-                .replace(/<[^>]+>|\{\\[^}]*\}/g, "")
-                .trim();
+              timeIndex = lines.findIndex((line) => timePattern.test(line));
+            if (timeIndex < 0) return [];
+            const timeParts = lines[timeIndex].match(timePattern).slice(1);
+            const body = lines
+              .slice(timeIndex + 1)
+              .join("\n")
+              .replace(/<[^>]+>|\{\\[^}]*\}/g, "")
+              .trim();
             return body
-              ? [{ t0: sec(...g.slice(0, 4)), t1: sec(...g.slice(4)), body }]
+              ? [
+                  {
+                    startTime: toSeconds(...timeParts.slice(0, 4)),
+                    endTime: toSeconds(...timeParts.slice(4)),
+                    body,
+                  },
+                ]
               : [];
           })
-          .sort((a, b) => a.t0 - b.t0);
+          .sort((first, second) => first.startTime - second.startTime);
       }
 
-      function draw(canvas, body, w, h) {
-        canvas.width = w;
-        canvas.height = h;
-        const c = canvas.getContext("2d"),
-          size = Math.round(Math.min(w, h) * SIZE);
-        c.font = `${size}px Arial`;
-        c.textAlign = "center";
-        c.lineJoin = "round";
+      function draw(canvas, body, width, height) {
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d"),
+          fontSize = Math.round(Math.min(width, height) * TEXT_SIZE);
+        context.font = `${fontSize}px Arial`;
+        context.textAlign = "center";
+        context.lineJoin = "round";
         const lines = [];
-        for (const para of body.split("\n")) {
+        for (const paragraph of body.split("\n")) {
           let line = "";
-          for (const word of para.split(/\s+/)) {
-            const trial = (line + " " + word).trim();
-            if (line && c.measureText(trial).width > w * 0.85) {
+          for (const word of paragraph.split(/\s+/)) {
+            const longerLine = (line + " " + word).trim();
+            if (line && context.measureText(longerLine).width > width * 0.85) {
               lines.push(line);
               line = word;
-            } else line = trial;
+            } else line = longerLine;
           }
           lines.push(line);
         }
-        c.lineWidth = Math.max(1, Math.round(size * STROKE)) * 2;
-        c.strokeStyle = "#000";
-        c.fillStyle = "#fff";
-        lines.forEach((l, i) => {
-          const y = h * BOTTOM - (lines.length - 1 - i) * size * 1.2;
-          c.strokeText(l, w / 2, y);
-          c.fillText(l, w / 2, y);
+        context.lineWidth =
+          Math.max(1, Math.round(fontSize * STROKE_WIDTH)) * 2;
+        context.strokeStyle = "#000";
+        context.fillStyle = "#fff";
+        lines.forEach((line, lineIndex) => {
+          const lineY =
+            height * TEXT_BOTTOM -
+            (lines.length - 1 - lineIndex) * fontSize * 1.2;
+          context.strokeText(line, width / 2, lineY);
+          context.fillText(line, width / 2, lineY);
         });
       }
 
-      const esc = (s) =>
-        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const param = (id, label, v) =>
-        `<parameter><parameterid>${id}</parameterid><name>${label}</name><value>${v}</value></parameter>`;
+      const escapeXml = (text) =>
+        text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const parameterXml = (id, label, value) =>
+        `<parameter><parameterid>${id}</parameterid><name>${label}</name><value>${value}</value></parameter>`;
 
-      function build(list, w, h, fps, editable) {
-        const tb = Math.round(fps),
-          rate = `<rate><timebase>${tb}</timebase><ntsc>${Math.abs(fps - tb) > 0.001 ? "TRUE" : "FALSE"}</ntsc></rate>`;
-        let prev = 0;
+      function build(captionList, width, height, fps, editable) {
+        const timebase = Math.round(fps),
+          rate = `<rate><timebase>${timebase}</timebase><ntsc>${Math.abs(fps - timebase) > 0.001 ? "TRUE" : "FALSE"}</ntsc></rate>`;
+        let previousEnd = 0;
         const images = [];
-        const clips = list.map((cap, i) => {
-          const start = Math.max(Math.round(cap.t0 * fps), prev);
-          let end = Math.round(cap.t1 * fps);
-          if (list[i + 1])
-            end = Math.min(end, Math.round(list[i + 1].t0 * fps));
-          end = prev = Math.max(end, start + 1);
-          const n = i + 1,
-            len = end - start,
-            png = `caption_${String(n).padStart(4, "0")}.png`;
-          const times = `<duration>${len}</duration>${rate}<in>0</in><out>${len}</out><start>${start}</start><end>${end}</end>`;
+        const clips = captionList.map((caption, index) => {
+          const start = Math.max(
+            Math.round(caption.startTime * fps),
+            previousEnd,
+          );
+          let end = Math.round(caption.endTime * fps);
+          if (captionList[index + 1])
+            end = Math.min(
+              end,
+              Math.round(captionList[index + 1].startTime * fps),
+            );
+          end = previousEnd = Math.max(end, start + 1);
+          const number = index + 1,
+            length = end - start,
+            pngName = `caption_${String(number).padStart(4, "0")}.png`;
+          const times = `<duration>${length}</duration>${rate}<in>0</in><out>${length}</out><start>${start}</start><end>${end}</end>`;
           if (editable)
-            return `<generatoritem id="caption-${n}"><name>Caption ${n}</name>${times}<enabled>TRUE</enabled><alphatype>black</alphatype><effect><name>Text</name><effectid>Text</effectid><effectcategory>Text</effectcategory><effecttype>generator</effecttype><mediatype>video</mediatype>${param("str", "Text", esc(cap.body).replace(/\n/g, "&#13;"))}${param("fontname", "Font", "Arial")}${param("fontsize", "Size", 50)}${param("fontstyle", "Style", 1)}${param("fontalign", "Alignment", 2)}${param("origin", "Origin", "<horiz>0</horiz><vert>0.35</vert>")}</effect></generatoritem>`;
-          images.push({ png, body: cap.body });
-          return `<clipitem id="caption-${n}"><name>${png}</name>${times}<stillframe>TRUE</stillframe><alphatype>straight</alphatype><file id="file-${n}"><name>${png}</name><pathurl>file://localhost/captions/${png}</pathurl>${rate}<duration>${len}</duration><media><video><samplecharacteristics><width>${w}</width><height>${h}</height></samplecharacteristics></video></media></file></clipitem>`;
+            return `<generatoritem id="caption-${number}"><name>Caption ${number}</name>${times}<enabled>TRUE</enabled><alphatype>black</alphatype><effect><name>Text</name><effectid>Text</effectid><effectcategory>Text</effectcategory><effecttype>generator</effecttype><mediatype>video</mediatype>${parameterXml("str", "Text", escapeXml(caption.body).replace(/\n/g, "&#13;"))}${parameterXml("fontname", "Font", "Arial")}${parameterXml("fontsize", "Size", 50)}${parameterXml("fontstyle", "Style", 1)}${parameterXml("fontalign", "Alignment", 2)}${parameterXml("origin", "Origin", "<horiz>0</horiz><vert>0.35</vert>")}</effect></generatoritem>`;
+          images.push({ pngName, body: caption.body });
+          return `<clipitem id="caption-${number}"><name>${pngName}</name>${times}<stillframe>TRUE</stillframe><alphatype>straight</alphatype><file id="file-${number}"><name>${pngName}</name><pathurl>file://localhost/captions/${pngName}</pathurl>${rate}<duration>${length}</duration><media><video><samplecharacteristics><width>${width}</width><height>${height}</height></samplecharacteristics></video></media></file></clipitem>`;
         });
-        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4"><sequence id="captions"><name>${esc(name)} captions</name><duration>${prev}</duration>${rate}<media><video><format><samplecharacteristics>${rate}<width>${w}</width><height>${h}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format><track>\n${clips.join("\n")}\n</track></video></media></sequence></xmeml>`;
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4"><sequence id="captions"><name>${escapeXml(fileName)} captions</name><duration>${previousEnd}</duration>${rate}<media><video><format><samplecharacteristics>${rate}<width>${width}</width><height>${height}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format><track>\n${clips.join("\n")}\n</track></video></media></sequence></xmeml>`;
         return { xml, images };
       }
 
       // minimal uncompressed ZIP, so no library is needed
       function zip(files) {
-        const table = Array.from({ length: 256 }, (_, n) => {
-          for (let k = 0; k < 8; k++)
-            n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
-          return n >>> 0;
+        const crcTable = Array.from({ length: 256 }, (unused, value) => {
+          for (let bit = 0; bit < 8; bit++)
+            value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+          return value >>> 0;
         });
-        const crc = (d) => {
-          let c = ~0;
-          for (const b of d) c = table[(c ^ b) & 255] ^ (c >>> 8);
-          return ~c >>> 0;
+        const crc32 = (data) => {
+          let crc = ~0;
+          for (const byte of data)
+            crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+          return ~crc >>> 0;
         };
-        const rec = (size, fields) => {
-          const v = new DataView(new ArrayBuffer(size));
-          for (const [o, n, x] of fields)
-            n == 2 ? v.setUint16(o, x, true) : v.setUint32(o, x, true);
-          return new Uint8Array(v.buffer);
+        // each field is [position, size in bytes, value]
+        const record = (totalSize, fields) => {
+          const view = new DataView(new ArrayBuffer(totalSize));
+          for (const [position, size, value] of fields)
+            size == 2
+              ? view.setUint16(position, value, true)
+              : view.setUint32(position, value, true);
+          return new Uint8Array(view.buffer);
         };
-        const out = [],
-          dir = [];
-        let off = 0,
-          dlen = 0;
+        const fileParts = [],
+          directory = [];
+        let offset = 0,
+          directorySize = 0;
         for (const [path, data] of files) {
-          const p = new TextEncoder().encode(path),
-            c = crc(data),
-            n = data.length;
-          out.push(
-            rec(30, [
+          const pathBytes = new TextEncoder().encode(path),
+            checksum = crc32(data),
+            size = data.length;
+          fileParts.push(
+            record(30, [
               [0, 4, 0x04034b50],
               [4, 2, 20],
               [6, 2, 0x800],
               [12, 2, 33],
-              [14, 4, c],
-              [18, 4, n],
-              [22, 4, n],
-              [26, 2, p.length],
+              [14, 4, checksum],
+              [18, 4, size],
+              [22, 4, size],
+              [26, 2, pathBytes.length],
             ]),
-            p,
+            pathBytes,
             data,
           );
-          dir.push(
-            rec(46, [
+          directory.push(
+            record(46, [
               [0, 4, 0x02014b50],
               [4, 2, 20],
               [6, 2, 20],
               [8, 2, 0x800],
               [14, 2, 33],
-              [16, 4, c],
-              [20, 4, n],
-              [24, 4, n],
-              [28, 2, p.length],
-              [42, 4, off],
+              [16, 4, checksum],
+              [20, 4, size],
+              [24, 4, size],
+              [28, 2, pathBytes.length],
+              [42, 4, offset],
             ]),
-            p,
+            pathBytes,
           );
-          off += 30 + p.length + n;
-          dlen += 46 + p.length;
+          offset += 30 + pathBytes.length + size;
+          directorySize += 46 + pathBytes.length;
         }
-        const end = rec(22, [
+        const ending = record(22, [
           [0, 4, 0x06054b50],
           [8, 2, files.length],
           [10, 2, files.length],
-          [12, 4, dlen],
-          [16, 4, off],
+          [12, 4, directorySize],
+          [16, 4, offset],
         ]);
-        return new Blob([...out, ...dir, end], { type: "application/zip" });
+        return new Blob([...fileParts, ...directory, ending], {
+          type: "application/zip",
+        });
       }
 
-      function save(blob, filename) {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = filename;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      function save(blob, downloadName) {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = downloadName;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 10000);
       }
       function preview() {
-        const p = PRESETS[$("preset").value];
+        const preset = PRESETS[byId("preset").value];
         draw(
-          $("view"),
+          byId("view"),
           captions[0]?.body || "Your caption looks like this",
-          p[1],
-          p[2],
+          preset[1],
+          preset[2],
         );
       }
 
-      $("preset").onchange = preview;
-      $("file").onchange = async () => {
-        const f = $("file").files[0];
-        if (!f) return;
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        const enc =
+      byId("preset").onchange = preview;
+      byId("file").onchange = async () => {
+        const file = byId("file").files[0];
+        if (!file) return;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const encoding =
           bytes[0] == 255 && bytes[1] == 254
             ? "utf-16le"
             : bytes[0] == 254 && bytes[1] == 255
               ? "utf-16be"
               : "utf-8";
-        captions = parse(new TextDecoder(enc).decode(bytes));
-        name = f.name.replace(/\.srt$/i, "");
-        $("go").disabled = !captions.length;
-        $("status").textContent = captions.length
+        captions = parse(new TextDecoder(encoding).decode(bytes));
+        fileName = file.name.replace(/\.srt$/i, "");
+        byId("go").disabled = !captions.length;
+        byId("status").textContent = captions.length
           ? `${captions.length} captions ready.`
           : "No captions found. Check that this is an SRT file.";
         preview();
       };
-      $("go").onclick = async () => {
-        $("go").disabled = true;
+      byId("go").onclick = async () => {
+        byId("go").disabled = true;
         try {
-          const [, w, h, fps] = PRESETS[$("preset").value],
-            editable = $("editable").checked;
-          const { xml, images } = build(captions, w, h, fps, editable),
-            data = new TextEncoder().encode(xml);
+          const [, width, height, fps] = PRESETS[byId("preset").value],
+            editable = byId("editable").checked;
+          const { xml, images } = build(captions, width, height, fps, editable),
+            xmlBytes = new TextEncoder().encode(xml);
           if (editable)
-            save(new Blob([data], { type: "text/xml" }), name + ".xml");
+            save(new Blob([xmlBytes], { type: "text/xml" }), fileName + ".xml");
           else {
-            const files = [[name + ".xml", data]],
+            const files = [[fileName + ".xml", xmlBytes]],
               canvas = document.createElement("canvas");
-            for (const [i, img] of images.entries()) {
-              $("status").textContent = `Drawing ${i + 1} of ${images.length}`;
-              draw(canvas, img.body, w, h);
-              const blob = await new Promise((r) => canvas.toBlob(r));
+            for (const [index, image] of images.entries()) {
+              byId("status").textContent =
+                `Drawing ${index + 1} of ${images.length}`;
+              draw(canvas, image.body, width, height);
+              const blob = await new Promise((resolve) =>
+                canvas.toBlob(resolve),
+              );
               files.push([
-                "captions/" + img.png,
+                "captions/" + image.pngName,
                 new Uint8Array(await blob.arrayBuffer()),
               ]);
             }
-            save(zip(files), name + ".zip");
+            save(zip(files), fileName + ".zip");
           }
-          $("status").textContent = editable
+          byId("status").textContent = editable
             ? "Downloaded. Import the XML into Premiere."
             : "Downloaded. Unzip, import the XML, then point Premiere to the captions folder if it asks.";
-        } catch (e) {
-          $("status").textContent = "Could not build the file: " + e.message;
+        } catch (error) {
+          byId("status").textContent =
+            "Could not build the file: " + error.message;
         }
-        $("go").disabled = false;
+        byId("go").disabled = false;
       };
       preview();
     </script>
